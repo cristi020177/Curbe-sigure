@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>CoPilot Curbe HUD v3 — Waze View + WakeLock</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #111827;
+      --border: #1f2937;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --safe: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 12px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      z-index: 20;
+    }
+    header h1 { font-size: 0.98rem; font-weight: 700; letter-spacing: 0.4px; }
+    header h1 span { color: var(--accent); }
+    .status-pill {
+      font-size: 0.7rem;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #1f2937;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .status-pill.ok { background: rgba(16,185,129,0.2); color: var(--safe); }
+    .status-pill.demo { background: rgba(56,189,248,0.2); color: var(--accent); }
+    .status-pill.err { background: rgba(239,68,68,0.2); color: var(--danger); }
+
+    #search-bar {
+      display: flex;
+      gap: 6px;
+      padding: 7px 10px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      z-index: 15;
+    }
+    #dest-input {
+      flex: 1;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #374151;
+      background: #0b101d;
+      color: var(--text);
+      font-size: 0.85rem;
+      outline: none;
+    }
+    #dest-input:focus { border-color: var(--accent); }
+    #btn-route {
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: none;
+      background: var(--accent);
+      color: #050a14;
+      font-weight: 700;
+      font-size: 0.82rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    #map-container {
+      position: relative;
+      flex: 1.25;
+      min-height: 190px;
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+      background: #0b101d;
+      perspective: 650px;
+    }
+    #map-rotator {
+      position: absolute;
+      width: 170%;
+      height: 170%;
+      left: -35%;
+      top: -35%;
+      transform-origin: 50% 58%;
+      transition: transform 0.35s linear;
+    }
+    #map-container.waze-3d #map-rotator {
+      transform: rotateX(34deg) rotateZ(var(--map-rot, 0deg));
+    }
+    #map-container:not(.waze-3d) #map-rotator {
+      width: 100%;
+      height: 100%;
+      left: 0;
+      top: 0;
+      transform: none;
+    }
+    #map { width: 100%; height: 100%; background: #0b101d; }
+    .leaflet-tile-pane { filter: brightness(0.62) invert(1) contrast(3) hue-rotate(200deg) saturate(0.35) brightness(0.75); }
+
+    /* Fixed Waze-style navigation arrow */
+    #car-arrow {
+      position: absolute;
+      left: 50%;
+      top: 58%;
+      width: 28px;
+      height: 28px;
+      transform: translate(-50%, -50%);
+      z-index: 450;
+      pointer-events: none;
+      display: none;
+      filter: drop-shadow(0 0 8px rgba(56,189,248,0.85));
+    }
+    #map-container.waze-3d #car-arrow { display: block; }
+
+    .map-overlay-top {
+      position: absolute;
+      top: 8px; left: 8px; right: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      z-index: 500;
+      pointer-events: none;
+    }
+    .map-overlay-top > * { pointer-events: auto; }
+    .chip-group { display: flex; gap: 3px; background: rgba(17,24,39,0.92); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+    .chip {
+      font-size: 0.66rem; padding: 4px 7px; border-radius: 6px; border: none;
+      background: transparent; color: var(--muted); cursor: pointer; font-weight: 600;
+    }
+    .chip.active { background: var(--accent); color: #050a14; }
+    .route-badge {
+      font-size: 0.68rem;
+      background: rgba(17,24,39,0.92);
+      border: 1px solid var(--border);
+      padding: 4px 8px;
+      border-radius: 8px;
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    #alert-banner {
+      margin: 6px 10px 0;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      text-align: center;
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--safe);
+      min-height: 34px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #alert-banner.warn { background: rgba(245,158,11,0.18); border-color: var(--warn); color: var(--warn); }
+    #alert-banner.danger { background: rgba(239,68,68,0.22); border-color: var(--danger); color: var(--danger); }
+
+    #hud {
+      flex: 0.88;
+      display: grid;
+      grid-template-columns: 1fr 1.25fr 1fr;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--bg);
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    .label { font-size: 0.65rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .big-num { font-size: 2.1rem; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+    .unit { font-size: 0.72rem; color: var(--muted); }
+    .sub-info { font-size: 0.7rem; margin-top: 3px; color: var(--muted); text-align: center; }
+
+    #curve-canvas { width: 100%; height: 96px; display: block; }
+    #gmeter-canvas { width: 90px; height: 90px; display: block; }
+
+    footer {
+      display: flex;
+      gap: 6px;
+      padding: 8px 10px 10px;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    button.btn {
+      flex: 1;
+      min-width: 78px;
+      padding: 9px 6px;
+      border: none;
+      border-radius: 9px;
+      font-weight: 700;
+      font-size: 0.78rem;
+      cursor: pointer;
+      color: #fff;
+      background: #2563eb;
+    }
+    button.btn.secondary { background: #374151; }
+    button.btn.demo { background: #0284c7; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CoPilot <span>Curbe HUD</span></h1>
+    <div id="status-pill" class="status-pill">Pregătit</div>
+  </header>
+
+  <div id="search-bar">
+    <input id="dest-input" type="text" placeholder="Destinație (ex: Selgros Pantelimon)" />
+    <button id="btn-route">Calculează</button>
+  </div>
+
+  <div id="map-container" class="waze-3d">
+    <div id="map-rotator">
+      <div id="map"></div>
+    </div>
+
+    <svg id="car-arrow" viewBox="0 0 24 24" fill="none">
+      <path d="M12 2L4 21L12 17L20 21L12 2Z" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/>
+    </svg>
+
+    <div class="map-overlay-top">
+      <div class="chip-group" id="grip-group">
+        <button class="chip active" data-mu="0.75">Uscat</button>
+        <button class="chip" data-mu="0.50">Umed</button>
+        <button class="chip" data-mu="0.25">Zăpadă</button>
+      </div>
+      <div class="chip-group" id="view-group">
+        <button class="chip active" data-view="waze">Waze 3D</button>
+        <button class="chip" data-view="north">Nord</button>
+      </div>
+      <div id="route-stats" class="route-badge">0 curbe</div>
+    </div>
+  </div>
+
+  <div id="alert-banner">Introdu o destinație sau apasă Start GPS</div>
+
+  <div id="hud">
+    <div class="card">
+      <span class="label">Viteză</span>
+      <div id="speed-val" class="big-num">0</div>
+      <span class="unit">km/h</span>
+      <div class="sub-info" id="safe-speed-info">Sigur: --</div>
+    </div>
+
+    <div class="card">
+      <span class="label">Racing Line</span>
+      <canvas id="curve-canvas" width="200" height="100"></canvas>
+      <div class="sub-info" id="curve-info">Rază: ∞ | -- m</div>
+    </div>
+
+    <div class="card">
+      <span class="label">G-Meter</span>
+      <canvas id="gmeter-canvas" width="100" height="100"></canvas>
+      <div class="sub-info" id="g-val">0.00 G</div>
+    </div>
+  </div>
+
+  <footer>
+    <button id="btn-start" class="btn">Start GPS</button>
+    <button id="btn-demo" class="btn demo">Simulare Demo</button>
+    <button id="btn-calib" class="btn secondary">Calibrare</button>
+    <button id="btn-voice" class="btn secondary">Voce: ON</button>
+  </footer>
+
+  <script>
+    let map, carMarker, routeLine, activeSegmentLine, curveMarkersLayer;
+    let mu = 0.75;
+    let voiceOn = true;
+    let wazeMode = true;
+    let gpsWatchId = null;
+    let demoTimer = null;
+    let wakeLock = null;
+    let lastSpeakTime = 0;
+    let lastSpokenCurveId = -1;
+    let calibOffset = { ax: 0, ay: 0 };
+    let currentLatG = 0, currentLonG = 0;
+    let currentSpeedKmh = 0;
+    let currentPos = [44.4268, 26.1025];
+    let prevPos = null;
+    let currentHeading = 0;
+
+    let routeCoords = [];
+    let routeCurves = []; // [{ id, lat, lon, radius, dir, idx, seg }]
+    let currentRouteIdx = 0;
+
+    const G_CONST = 9.81;
+
+    // Screen Wake Lock API (keeps phone screen awake while driving)
+    async function keepScreenOn() {
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLock = await navigator.wakeLock.request('screen');
+          console.log('WakeLock activ: ecranul rămâne aprins.');
+          wakeLock.addEventListener('release', () => {
+            console.log('WakeLock eliberat.');
+          });
+        }
+      } catch (err) {
+        console.warn('WakeLock refuzat:', err);
+      }
+    }
+
+    function releaseWakeLock() {
+      if (wakeLock !== null) {
+        wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && (gpsWatchId !== null || demoTimer !== null)) {
+        keepScreenOn();
+      }
+    });
+
+    // Initialize Map
+    map = L.map('map', { zoomControl: false, attributionControl: false }).setView(currentPos, 17);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+    carMarker = L.circleMarker(currentPos, { radius: 7, color: '#38bdf8', fillColor: '#38bdf8', fillOpacity: 0.9 }).addTo(map);
+    routeLine = L.polyline([], { color: '#3b82f6', weight: 6, opacity: 0.85 }).addTo(map);
+    activeSegmentLine = L.polyline([], { color: '#10b981', weight: 8 }).addTo(map);
+    curveMarkersLayer = L.layerGroup().addTo(map);
+
+    // Controls
+    document.querySelectorAll('#grip-group .chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#grip-group .chip').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        mu = parseFloat(btn.dataset.mu);
+      });
+    });
+
+    document.querySelectorAll('#view-group .chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#view-group .chip').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        wazeMode = btn.dataset.view === 'waze';
+        const mc = document.getElementById('map-container');
+        if (wazeMode) {
+          mc.classList.add('waze-3d');
+          carMarker.setStyle({ opacity: 0, fillOpacity: 0 });
+        } else {
+          mc.classList.remove('waze-3d');
+          carMarker.setStyle({ opacity: 1, fillOpacity: 0.9 });
+          document.getElementById('map-rotator').style.setProperty('--map-rot', '0deg');
+        }
+        setTimeout(() => map.invalidateSize(), 150);
+      });
+    });
+    carMarker.setStyle({ opacity: 0, fillOpacity: 0 });
+
+    document.getElementById('btn-voice').addEventListener('click', (e) => {
+      voiceOn = !voiceOn;
+      e.target.textContent = `Voce: ${voiceOn ? 'ON' : 'OFF'}`;
+    });
+
+    document.getElementById('btn-calib').addEventListener('click', () => {
+      calibOffset.ax = currentLatG;
+      calibOffset.ay = currentLonG;
+      speak('Senzori calibrați.', true);
+    });
+
+    function setStatus(text, cls = '') {
+      const el = document.getElementById('status-pill');
+      el.textContent = text;
+      el.className = 'status-pill ' + cls;
+    }
+
+    function speak(text, force = false) {
+      if (!voiceOn || !('speechSynthesis' in window)) return;
+      const now = Date.now();
+      if (!force && now - lastSpeakTime < 4500) return;
+      lastSpeakTime = now;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ro-RO';
+      u.rate = 1.05;
+      window.speechSynthesis.speak(u);
+    }
+
+    function toMeters(lat, lon, refLat, refLon) {
+      const x = (lon - refLon) * Math.cos(refLat * Math.PI / 180) * 111320;
+      const y = (lat - refLat) * 110540;
+      return { x, y };
+    }
+
+    function distMeters(lat1, lon1, lat2, lon2) {
+      const p = toMeters(lat2, lon2, lat1, lon1);
+      return Math.hypot(p.x, p.y);
+    }
+
+    function bearingDeg(lat1, lon1, lat2, lon2) {
+      const p = toMeters(lat2, lon2, lat1, lon1);
+      const deg = Math.atan2(p.x, p.y) * (180 / Math.PI);
+      return (deg + 360) % 360;
+    }
+
+    function updateMapRotation(heading) {
+      if (!wazeMode || heading === null || isNaN(heading)) return;
+      currentHeading = heading;
+      document.getElementById('map-rotator').style.setProperty('--map-rot', `${-heading}deg`);
+    }
+
+    function analyzeThreePoints(p1, p2, p3) {
+      const a = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const b = Math.hypot(p3.x - p2.x, p3.y - p2.y);
+      const c = Math.hypot(p3.x - p1.x, p3.y - p1.y);
+      const cross = (p2.x - p1.x) * (p3.y - p2.y) - (p2.y - p1.y) * (p3.x - p2.x);
+      const area2 = Math.abs(cross);
+      if (area2 < 0.05) return { radius: Infinity, dir: 0 };
+      const radius = (a * b * c) / (2 * area2);
+      const dir = cross > 0 ? -1 : 1; // -1 stânga, +1 dreapta
+      return { radius, dir };
+    }
+
+    // Distance-based curve extraction (better for city + national roads)
+    function extractCurvesFromRoute(coords) {
+      const curves = [];
+      curveMarkersLayer.clearLayers();
+      let cid = 1;
+      for (let i = 1; i < coords.length - 1; i++) {
+        const [lat2, lon2] = coords[i];
+        let j = i - 1;
+        while (j > 0 && distMeters(lat2, lon2, coords[j][0], coords[j][1]) < 22) j--;
+        let k = i + 1;
+        while (k < coords.length - 1 && distMeters(lat2, lon2, coords[k][0], coords[k][1]) < 22) k++;
+
+        const p1 = toMeters(coords[j][0], coords[j][1], lat2, lon2);
+        const p2 = { x: 0, y: 0 };
+        const p3 = toMeters(coords[k][0], coords[k][1], lat2, lon2);
+        const { radius, dir } = analyzeThreePoints(p1, p2, p3);
+
+        if (radius < 350 && radius > 6) {
+          const prev = curves[curves.length - 1];
+          if (prev && distMeters(prev.lat, prev.lon, lat2, lon2) < 40) {
+            if (radius < prev.radius) {
+              prev.lat = lat2; prev.lon = lon2; prev.radius = radius; prev.dir = dir; prev.idx = i;
+              prev.seg = [coords[j], [lat2, lon2], coords[k]];
+            }
+          } else {
+            curves.push({
+              id: cid++, lat: lat2, lon: lon2, radius, dir, idx: i,
+              seg: [coords[j], [lat2, lon2], coords[k]]
+            });
+          }
+        }
+      }
+
+      curves.forEach(c => {
+        const color = c.radius < 55 ? '#ef4444' : c.radius < 140 ? '#f59e0b' : '#10b981';
+        L.circleMarker([c.lat, c.lon], {
+          radius: 4.5, color, fillColor: color, fillOpacity: 0.9, weight: 1
+        }).bindTooltip(`R${Math.round(c.radius)}m ${c.dir < 0 ? 'Stânga' : 'Dreapta'}`).addTo(curveMarkersLayer);
+      });
+      return curves;
+    }
+
+    document.getElementById('btn-route').addEventListener('click', async () => {
+      const q = document.getElementById('dest-input').value.trim();
+      if (!q) { alert('Scrie o destinație (ex: Selgros Pantelimon).'); return; }
+      setStatus('Caut ruta...');
+      try {
+        const geoRes = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`);
+        const geoData = await geoRes.json();
+        if (!geoData || geoData.length === 0) {
+          setStatus('Negăsit', 'err');
+          alert('Nu am găsit adresa introdusă.');
+          return;
+        }
+        const destLat = parseFloat(geoData[0].lat);
+        const destLon = parseFloat(geoData[0].lon);
+
+        const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${currentPos[1]},${currentPos[0]};${destLon},${destLat}?overview=full&geometries=geojson`;
+        const routeRes = await fetch(osrmUrl);
+        const routeData = await routeRes.json();
+        if (!routeData.routes || routeData.routes.length === 0) {
+          setStatus('Fără rută', 'err');
+          return;
+        }
+
+        const route = routeData.routes[0];
+        routeCoords = route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+        routeLine.setLatLngs(routeCoords);
+        currentRouteIdx = 0;
+        lastSpokenCurveId = -1;
+
+        routeCurves = extractCurvesFromRoute(routeCoords);
+        const distKm = (route.distance / 1000).toFixed(1);
+        document.getElementById('route-stats').textContent = `${distKm} km • ${routeCurves.length} curbe`;
+        document.getElementById('alert-banner').textContent = `Traseu salvat: ${routeCurves.length} curbe detectate`;
+        setStatus('Rută OK', 'ok');
+        speak(`Traseu calculat: ${distKm} kilometri, ${routeCurves.length} curbe detectate.`, true);
+
+        if (routeCoords.length > 1) {
+          updateMapRotation(bearingDeg(routeCoords[0][0], routeCoords[0][1], routeCoords[1][0], routeCoords[1][1]));
+          map.setView(currentPos, 17);
+        }
+      } catch (e) {
+        console.error(e);
+        setStatus('Eroare rețea', 'err');
+        alert('Eroare la calcularea rutei. Verifică internetul.');
+      }
+    });
+
+    function findNextCurveAhead(lat, lon, speedKmh) {
+      if (routeCurves.length === 0 || routeCoords.length === 0) {
+        return { id: -1, radius: Infinity, dir: 0, distM: 0, seg: [] };
+      }
+      let minD = Infinity, bestIdx = currentRouteIdx;
+      const start = Math.max(0, currentRouteIdx - 5);
+      const end = Math.min(routeCoords.length - 1, currentRouteIdx + 40);
+      for (let i = start; i <= end; i++) {
+        const d = distMeters(lat, lon, routeCoords[i][0], routeCoords[i][1]);
+        if (d < minD) { minD = d; bestIdx = i; }
+      }
+      currentRouteIdx = bestIdx;
+
+      const lookAhead = Math.min(350, Math.max(120, (speedKmh / 3.6) * 6));
+      for (const c of routeCurves) {
+        if (c.idx >= currentRouteIdx - 1) {
+          const d = distMeters(lat, lon, c.lat, c.lon);
+          if (d <= lookAhead) {
+            return { id: c.id, radius: c.radius, dir: c.dir, distM: d, seg: c.seg };
+          }
+          break;
+        }
+      }
+      return { id: -1, radius: Infinity, dir: 0, distM: lookAhead, seg: [] };
+    }
+
+    function drawCurveHUD(dir, radius, level) {
+      const canvas = document.getElementById('curve-canvas');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const color = level === 'danger' ? '#ef4444' : level === 'warn' ? '#f59e0b' : '#10b981';
+      const w = canvas.width, h = canvas.height;
+      const cx = w / 2;
+      const bend = radius === Infinity ? 0 : Math.min(72, Math.max(14, 3200 / radius)) * dir;
+
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#374151';
+      ctx.beginPath();
+      ctx.moveTo(cx - 36, h - 5);
+      ctx.quadraticCurveTo(cx - 36, h * 0.45, cx - 22 + bend, 10);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(cx + 36, h - 5);
+      ctx.quadraticCurveTo(cx + 36, h * 0.45, cx + 22 + bend, 10);
+      ctx.stroke();
+
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(cx, h - 8);
+      ctx.quadraticCurveTo(cx - bend * 0.25, h * 0.48, cx + bend, 14);
+      ctx.stroke();
+    }
+
+    function drawGMeter(latG, lonG) {
+      const canvas = document.getElementById('gmeter-canvas');
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width, h = canvas.height;
+      const cx = w / 2, cy = h / 2, r = 38;
+      ctx.clearRect(0, 0, w, h);
+
+      ctx.strokeStyle = '#374151';
+      ctx.lineWidth = 1.5;
+      [0.33, 0.66, 1].forEach(f => {
+        ctx.beginPath(); ctx.arc(cx, cy, r * f, 0, Math.PI * 2); ctx.stroke();
+      });
+      ctx.beginPath();
+      ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
+      ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r);
+      ctx.stroke();
+
+      const totalG = Math.hypot(latG, lonG);
+      const px = cx + Math.max(-1, Math.min(1, latG)) * r;
+      const py = cy + Math.max(-1, Math.min(1, lonG)) * r;
+
+      ctx.fillStyle = totalG > 0.6 ? '#ef4444' : totalG > 0.35 ? '#f59e0b' : '#38bdf8';
+      ctx.beginPath(); ctx.arc(px, py, 6.5, 0, Math.PI * 2); ctx.fill();
+      document.getElementById('g-val').textContent = `${totalG.toFixed(2)} G`;
+    }
+
+    function updateDashboard(speedKmh, curve) {
+      const { id, radius, dir, distM } = curve;
+      document.getElementById('speed-val').textContent = Math.round(speedKmh);
+      let safeSpeed = Infinity;
+      if (radius !== Infinity && radius > 0) {
+        safeSpeed = Math.sqrt(mu * 0.65 * G_CONST * radius) * 3.6;
+        safeSpeed = Math.min(130, Math.round(safeSpeed));
+      }
+
+      document.getElementById('safe-speed-info').textContent =
+        safeSpeed === Infinity ? 'Sigur: Liber' : `Sigur: ${safeSpeed} km/h`;
+
+      const dirText = dir < 0 ? 'Stânga' : dir > 0 ? 'Dreapta' : 'Drept';
+      document.getElementById('curve-info').textContent =
+        radius === Infinity ? `Drept | liber` : `${dirText} R${Math.round(radius)}m | ${Math.round(distM)}m`;
+
+      const banner = document.getElementById('alert-banner');
+      let level = 'safe';
+      if (safeSpeed !== Infinity) {
+        if (speedKmh > safeSpeed + 5 || radius < 45) {
+          level = speedKmh > safeSpeed + 5 ? 'danger' : 'warn';
+          banner.textContent = `${level === 'danger' ? 'PERICOL' : 'ATENȚIE'}: Curbă ${dirText.toLowerCase()} în ${Math.round(distM)}m (${safeSpeed} km/h)`;
+          if (id !== -1 && id !== lastSpokenCurveId && distM < 180) {
+            lastSpokenCurveId = id;
+            speak(`Curbă ${dirText.toLowerCase()} în ${Math.round(distM)} metri.`);
+          }
+        } else if (speedKmh > safeSpeed - 10 || radius < 120) {
+          level = 'warn';
+          banner.textContent = `Atenție: Curbă ${dirText.toLowerCase()} în ${Math.round(distM)}m (${safeSpeed} km/h)`;
+          if (id !== -1 && id !== lastSpokenCurveId && distM < 140) {
+            lastSpokenCurveId = id;
+            speak(`Viraj la ${dirText.toLowerCase()} în ${Math.round(distM)} metri.`);
+          }
+        } else {
+          banner.textContent = `Curbă ${dirText.toLowerCase()} la ${Math.round(distM)}m — viteză sigură`;
+        }
+      } else {
+        banner.textContent = routeCurves.length > 0 ? 'Drum drept — viteză sigură' : 'Introdu o destinație pentru scanare';
+      }
+      banner.className = level === 'safe' ? '' : level;
+      activeSegmentLine.setStyle({ color: level === 'danger' ? '#ef4444' : level === 'warn' ? '#f59e0b' : '#10b981' });
+
+      drawCurveHUD(dir, radius, level);
+      drawGMeter(currentLatG - calibOffset.ax, currentLonG - calibOffset.ay);
+    }
+
+    function stopAll() {
+      if (gpsWatchId !== null) { navigator.geolocation.clearWatch(gpsWatchId); gpsWatchId = null; }
+      if (demoTimer !== null) { clearInterval(demoTimer); demoTimer = null; }
+      releaseWakeLock();
+      document.getElementById('btn-start').textContent = 'Start GPS';
+      document.getElementById('btn-demo').textContent = 'Simulare Demo';
+      setStatus('Oprit');
+    }
+
+    document.getElementById('btn-start').addEventListener('click', () => {
+      if (gpsWatchId !== null) { stopAll(); return; }
+      stopAll();
+      if (!navigator.geolocation) { alert('GPS indisponibil.'); return; }
+      setStatus('GPS Activ', 'ok');
+      keepScreenOn();
+      document.getElementById('btn-start').textContent = 'Oprește GPS';
+
+      if (window.DeviceMotionEvent) {
+        window.addEventListener('devicemotion', (ev) => {
+          if (!ev.accelerationIncludingGravity) return;
+          currentLatG = (ev.accelerationIncludingGravity.x || 0) / G_CONST;
+          currentLonG = (ev.accelerationIncludingGravity.y || 0) / G_CONST;
+        });
+      }
+
+      gpsWatchId = navigator.geolocation.watchPosition((pos) => {
+        const { latitude, longitude, speed, heading } = pos.coords;
+        prevPos = currentPos;
+        currentPos = [latitude, longitude];
+        currentSpeedKmh = speed ? speed * 3.6 : 0;
+
+        if (heading !== null && !isNaN(heading)) {
+          updateMapRotation(heading);
+        } else if (prevPos && distMeters(prevPos[0], prevPos[1], latitude, longitude) > 3) {
+          updateMapRotation(bearingDeg(prevPos[0], prevPos[1], latitude, longitude));
+        }
+
+        carMarker.setLatLng(currentPos);
+        map.panTo(currentPos, { animate: true });
+
+        const curve = findNextCurveAhead(latitude, longitude, currentSpeedKmh);
+        activeSegmentLine.setLatLngs(curve.seg);
+        updateDashboard(currentSpeedKmh, curve);
+      }, (err) => {
+        setStatus(`Eroare GPS (${err.code})`, 'err');
+        document.getElementById('alert-banner').textContent = `GPS: ${err.message} (necesită HTTPS)`;
+      }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });
+    });
+
+    // Demo Mode
+    const demoPath = [
+      { id: 101, lat: 44.4268, lon: 26.1025, speed: 48, r: Infinity, dir: 0, dist: 120, g: 0.02 },
+      { id: 102, lat: 44.4272, lon: 26.1029, speed: 62, r: 95, dir: 1, dist: 80, g: 0.28 },
+      { id: 103, lat: 44.4275, lon: 26.1035, speed: 74, r: 42, dir: 1, dist: 35, g: 0.58 },
+      { id: 104, lat: 44.4276, lon: 26.1043, speed: 44, r: 42, dir: 1, dist: 12, g: 0.41 },
+      { id: 105, lat: 44.4278, lon: 26.1050, speed: 56, r: Infinity, dir: 0, dist: 110, g: 0.04 },
+      { id: 106, lat: 44.4282, lon: 26.1055, speed: 70, r: 50, dir: -1, dist: 45, g: -0.52 },
+      { id: 107, lat: 44.4287, lon: 26.1054, speed: 46, r: 50, dir: -1, dist: 15, g: -0.35 }
+    ];
+
+    document.getElementById('btn-demo').addEventListener('click', () => {
+      if (demoTimer !== null) { stopAll(); return; }
+      stopAll();
+      setStatus('Mod Demo', 'demo');
+      keepScreenOn();
+      document.getElementById('btn-demo').textContent = 'Oprește Demo';
+      routeLine.setLatLngs(demoPath.map(p => [p.lat, p.lon]));
+      let idx = 0;
+      const step = () => {
+        const p = demoPath[idx];
+        const next = demoPath[(idx + 1) % demoPath.length];
+        updateMapRotation(bearingDeg(p.lat, p.lon, next.lat, next.lon));
+        carMarker.setLatLng([p.lat, p.lon]);
+        map.panTo([p.lat, p.lon], { animate: true });
+        activeSegmentLine.setLatLngs([[p.lat, p.lon], [next.lat, next.lon]]);
+        currentLatG = p.g;
+        currentLonG = 0.05;
+        updateDashboard(p.speed, { id: p.id, radius: p.r, dir: p.dir, distM: p.dist });
+        idx = (idx + 1) % demoPath.length;
+      };
+      step();
+      demoTimer = setInterval(step, 2000);
+    });
+
+    drawCurveHUD(0, Infinity, 'safe');
+    drawGMeter(0, 0);
+  </script>
+</body>
+</html>
